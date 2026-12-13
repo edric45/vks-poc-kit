@@ -8,6 +8,8 @@
 #                  disks: root, containerd 50Gi, kubelet 50Gi
 #   workers        2 x best-effort-4xlarge (16 vCPU / 128Gi), pool np02, for
 #                  AgentMinder (docs/agentminder.md); disks: root, containerd 40Gi
+#   workers        2 x best-effort-large (4 vCPU / 16Gi), pool np03, simulated
+#                  GPU nodes for Run:ai (fake-gpu-operator); disks: root, containerd 40Gi
 #
 # Meant to be synced by ArgoCD. To apply by hand instead:
 #   kubectl --context 172.17.10.2 apply -f supervisor/clusters/se-pais-001/
@@ -171,6 +173,31 @@ spec:
             value: best-effort-4xlarge
           # One extra disk: container images (AgentMinder pulls ~20 of them).
           # No separate kubelet disk: emptyDir data stays on the root disk.
+          - name: volumes
+            value:
+            - name: containerd
+              mountPath: /var/lib/containerd
+              capacity: 40Gi
+              storageClass: vsan-default-storage-policy
+
+      # np03: simulated GPU nodes for the Run:ai use case, added 2026-12-13.
+      # run-ai/fake-gpu-operator makes these look like GPU nodes (nvidia.com/gpu
+      # resources, GPU labels) without real GPUs or CUDA. Point its
+      # nodePoolLabelKey at vks.vmware.com/nodepool (VKS sets it on every node
+      # to the pool name): its topology then maps pool se-pais-001-np03 to a
+      # GPU model and count, and no extra node labels are needed. Its namespace
+      # needs PSA privileged.
+      # A separate pool, so the GPU nodes can be removed without touching
+      # np01/np02. No taint: other pods may land here too; add one only when
+      # the Run:ai workloads carry the toleration.
+      # ~60Gi of storage quota per node (root 20 + containerd 40).
+      - class: node-pool
+        name: se-pais-001-np03
+        replicas: 2
+        variables:
+          overrides:
+          - name: vmClass
+            value: best-effort-large
           - name: volumes
             value:
             - name: containerd
