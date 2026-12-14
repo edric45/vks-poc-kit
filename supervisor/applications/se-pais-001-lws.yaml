@@ -35,6 +35,11 @@ spec:
     targetRevision: 0.10.0
     helm:
       valuesObject:
+        # Run:ai finds LWS by the Deployment name "lws-controller-manager"
+        # (the upstream default). ArgoCD names the Helm release after the
+        # Application, which would make it "se-pais-001-lws-controller-manager"
+        # and Run:ai reports LWS missing.
+        fullnameOverride: lws
         # The chart's defaults lack only a seccomp profile to pass the
         # "restricted" policy the cluster enforces; add it rather than
         # relax the namespace.
