@@ -1,0 +1,72 @@
+# Knative Serving for Run:ai inference workloads on se-pais-001, installed by
+# the Knative Operator (supervisor/applications/se-pais-001-knative.yaml).
+# Run:ai greys out "Inference" until Knative (controller, Kourier, the HPA
+# autoscaler) and LeaderWorkerSet are present (configmap runai/runai-public,
+# dependencies.required.knative / lws).
+#
+# Cluster-local: Kourier is a ClusterIP Service and model endpoints are
+# <name>.<namespace>.svc.cluster.local. No wildcard DNS, certificate or
+# LoadBalancer VIP; the 172.19 VIPs are unreliable from outside the VPC (lab
+# notes). Clients in the cluster (Open WebUI, agents) reach the models
+# directly; from the Mac, port-forward. External access is a later step:
+# a wildcard FQDN, a TLS secret and Kourier (or a Gateway) behind a VIP.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: knative-serving
+  labels:
+    # The cluster enforces "restricted"; the Knative images (Kourier included)
+    # do not all set a seccomp profile.
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: operator.knative.dev/v1beta1
+kind: KnativeServing
+metadata:
+  name: knative-serving
+  namespace: knative-serving
+  annotations:
+    # The CRD comes from the operator chart in the same sync.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # No spec.version: the operator installs its own release (1.23), which is
+  # in Run:ai 3.0's supported range (Knative Serving 1.21 - 1.23).
+  config:
+    autoscaler:
+      enable-scale-to-zero: "true"
+    # Run:ai schedules the model pods itself (scheduler name, node affinity
+    # to node pools, tolerations, volumes); Knative rejects these PodSpec
+    # fields unless enabled. List from the Run:ai system requirements.
+    features:
+      kubernetes.podspec-affinity: enabled
+      kubernetes.podspec-init-containers: enabled
+      kubernetes.podspec-persistent-volume-claim: enabled
+      kubernetes.podspec-persistent-volume-write: enabled
+      kubernetes.podspec-schedulername: enabled
+      kubernetes.podspec-securitycontext: enabled
+      kubernetes.podspec-tolerations: enabled
+      kubernetes.podspec-volumes-emptydir: enabled
+      kubernetes.podspec-fieldref: enabled
+      kubernetes.containerspec-addcapabilities: enabled
+      kubernetes.podspec-nodeselector: enabled
+      multi-container: enabled
+      kubernetes.podspec-hostipc: enabled
+      kubernetes.podspec-hostnetwork: enabled
+    domain:
+      svc.cluster.local: ""
+    network:
+      domainTemplate: "{{.Name}}.{{.Namespace}}.{{.Domain}}"
+      ingress-class: kourier.ingress.networking.knative.dev
+      default-external-scheme: http
+    # Run:ai's own Prometheus (runai/prometheus-operated) collects the
+    # request metrics it shows per inference workload.
+    observability:
+      metrics-protocol: prometheus
+      request-metrics-protocol: http/protobuf
+      request-metrics-endpoint: http://prometheus-operated.runai.svc.cluster.local:9090/api/v1/otlp/v1/metrics
+  high-availability:
+    replicas: 2
+  ingress:
+    kourier:
+      enabled: true
+      service-type: ClusterIP

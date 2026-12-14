@@ -1,0 +1,44 @@
+# Knative Serving on se-pais-001, for Run:ai inference workloads (Run:ai
+# 3.0 supports Knative Serving 1.21 - 1.23). Two sources: the Knative
+# Operator Helm chart, then the KnativeServing resource from
+# se-pais-001/knative/ (cluster-local, see that file).
+#
+# ArgoCD reads se-pais-001/knative from GitHub (main), so push it first. Then:
+#   kubectl --context 172.17.10.2 apply -f supervisor/applications/se-pais-001-knative.yaml
+#   K() { kubectl --context se-pais-001:se-pais-001 "$@"; }
+#   K -n knative-serving get knativeserving knative-serving   # READY True
+#   K -n knative-serving get deploy                           # autoscaler-hpa, 3scale-kourier-gateway, ...
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: se-pais-001-knative
+  namespace: se-pais-tp7mm
+  # Deleting the Application removes Knative and every inference service
+  # Run:ai created on it.
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+  - repoURL: https://knative.github.io/operator
+    chart: knative-operator
+    targetRevision: v1.23.1
+  - repoURL: https://github.com/edric45/vks-poc-kit.git
+    targetRevision: main
+    path: se-pais-001/knative
+  destination:
+    name: se-pais-001
+    namespace: knative-operator
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    # The operator chart sets no seccomp profile or dropped capabilities; the
+    # cluster enforces "restricted".
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: baseline
+    syncOptions:
+    - CreateNamespace=true
+    # The operator CRDs are large; client-side apply hits the annotation limit.
+    - ServerSideApply=true

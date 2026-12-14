@@ -1,0 +1,54 @@
+# LeaderWorkerSet (LWS) on se-pais-001: Run:ai runs distributed inference
+# (one model over several pods) as LeaderWorkerSets, and greys out
+# "Inference" until the CRD exists. Run:ai 3.0 supports LWS 0.7.0 - 0.10.0.
+#
+#   kubectl --context 172.17.10.2 apply -f supervisor/applications/se-pais-001-lws.yaml
+#   kubectl --context se-pais-001:se-pais-001 -n lws-system get pods
+#
+# The repository Secret tells ArgoCD that registry.k8s.io/lws/charts is an
+# OCI Helm registry (public, no credentials).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repo-lws-oci
+  namespace: se-pais-tp7mm
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  name: lws
+  type: helm
+  url: registry.k8s.io/lws/charts
+  enableOCI: "true"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: se-pais-001-lws
+  namespace: se-pais-tp7mm
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: registry.k8s.io/lws/charts
+    chart: lws
+    targetRevision: 0.10.0
+    helm:
+      valuesObject:
+        # The chart's defaults lack only a seccomp profile to pass the
+        # "restricted" policy the cluster enforces; add it rather than
+        # relax the namespace.
+        podSecurityContext:
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+  destination:
+    name: se-pais-001
+    namespace: lws-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
