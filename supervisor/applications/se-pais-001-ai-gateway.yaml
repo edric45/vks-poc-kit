@@ -1,0 +1,74 @@
+# agentgateway controller on se-pais-001 plus the AI gateway in
+# se-pais-001/ai-gateway/ (Ollama behind an API key).
+#
+# Why 1.7.0 and not 1.8.x: agentgateway 1.8 supports Gateway API 1.5 - 1.7;
+# 1.7 supports 1.4 - 1.6. se-pais-001 has Gateway API v1.4.0 (standard),
+# shared with Envoy Gateway (Run:ai UI) and Istio (Headlamp, Open WebUI), so
+# the CRDs stay where they are. The resource schema we use (backend AI
+# provider host/port, API-key policy) is the same in both.
+#
+# By hand first (namespace + key, not in git):
+#   K() { kubectl --context se-pais-001:se-pais-001 "$@"; }
+#   K create namespace agentgateway-system
+#   K label namespace agentgateway-system pod-security.kubernetes.io/enforce=baseline
+#   KEY="sk-$(openssl rand -hex 16)"; echo "$KEY" | pbcopy
+#   K -n agentgateway-system create secret generic ai-gateway-keys --from-literal=demo="$KEY"; unset KEY
+# Push se-pais-001/ai-gateway, then:
+#   kubectl --context 172.17.10.2 apply -f supervisor/applications/se-pais-001-ai-gateway.yaml
+#   K -n agentgateway-system get gateway,pods,svc
+#
+# The Gateway gets its own LoadBalancer Service (address picked by Avi). The
+# 172.19 VIPs are unreliable from outside the VPC, so test from inside the
+# cluster or port-forward:
+#   K -n agentgateway-system port-forward deploy/ai-gateway 8080:80
+#   curl localhost:8080/ollama -H "Authorization: Bearer $(pbpaste)" \
+#     -H 'content-type: application/json' \
+#     -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"hi"}]}'
+# Token metrics: port 15020 /metrics on the proxy, agentgateway_gen_ai_*.
+#
+# The repository Secret tells ArgoCD that cr.agentgateway.dev/charts is an
+# OCI Helm registry (public, no credentials).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repo-agentgateway-oci
+  namespace: se-pais-tp7mm
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  name: agentgateway
+  type: helm
+  url: cr.agentgateway.dev/charts
+  enableOCI: "true"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: se-pais-001-ai-gateway
+  namespace: se-pais-tp7mm
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+  - repoURL: cr.agentgateway.dev/charts
+    chart: agentgateway-crds
+    targetRevision: 1.7.0
+  - repoURL: cr.agentgateway.dev/charts
+    chart: agentgateway
+    targetRevision: 1.7.0
+  - repoURL: https://github.com/edric45/vks-poc-kit.git
+    targetRevision: main
+    path: se-pais-001/ai-gateway
+  destination:
+    name: se-pais-001
+    namespace: agentgateway-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    # Created by hand with its PSA label and the key Secret (above).
+    - CreateNamespace=false
+    # The CRDs are large; client-side apply hits the annotation limit.
+    - ServerSideApply=true

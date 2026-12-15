@@ -1,0 +1,87 @@
+# AI gateway on se-pais-001: agentgateway (the open-source project behind
+# Solo.io's Enterprise agentgateway) in front of the Run:ai inference
+# workload ollama-test1. Clients get one OpenAI-compatible endpoint with API
+# keys and per-model token metrics; the model servers stay cluster-internal.
+# Installed by supervisor/applications/se-pais-001-ai-gateway.yaml.
+#
+# Not the MCP gateway in namespace mcp: that one is a standalone agentgateway
+# (config file, no controller). This one is configured through Gateway API.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: ai-gateway
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+  - name: http
+    protocol: HTTP
+    port: 80
+    allowedRoutes:
+      namespaces:
+        from: Same
+---
+# Ollama in Run:ai project "sam", served by Knative. Address is the Knative
+# URL (Kourier routes on the Host header). The openai provider shape is the
+# documented way to reach Ollama's OpenAI-compatible API; no TLS policy, so
+# plain HTTP inside the cluster.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: ollama-qwen
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  ai:
+    provider:
+      openai:
+        model: qwen2.5:0.5b
+      host: ollama-test1.runai-sam.svc.cluster.local
+      port: 80
+      path: /v1/chat/completions
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ollama
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  parentRefs:
+  - name: ai-gateway
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /ollama
+    backendRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: ollama-qwen
+---
+# Every request needs "Authorization: Bearer <key>"; the proxy strips the key
+# before the model server. Keys live in Secret ai-gateway-keys, created by
+# hand (not in git, the repo is public); see the Application file.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: api-keys
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: ai-gateway
+  traffic:
+    apiKeyAuthentication:
+      mode: Strict
+      secretRef:
+        name: ai-gateway-keys
