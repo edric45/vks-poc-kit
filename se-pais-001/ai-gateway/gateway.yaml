@@ -23,6 +23,32 @@ spec:
       namespaces:
         from: Same
 ---
+# Address for clients outside the cluster. The controller's own Service
+# (ai-gateway) got 172.19.0.43 from Avi, which answers only about half of new
+# connections from outside the VPC: other NSX projects still advertise stale
+# /32s in the shared 172.19 block, and so did .44 - .47 (held by the manual
+# placeholder Services ai-gateway-vip-1..4, not in git). .48 had no route on
+# the lab's BGP peer before we took it and answers 40/40 (2026-12-15).
+# A pinned loadBalancerIP on a second Service is how to move a VIP: Avi
+# names the virtual service after the Service and would hand ai-gateway .43
+# again.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-gateway-vip
+  namespace: agentgateway-system
+spec:
+  type: LoadBalancer
+  loadBalancerIP: 172.19.0.48
+  selector:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/name: ai-gateway
+    gateway.networking.k8s.io/gateway-name: ai-gateway
+  ports:
+  - name: http
+    port: 80
+    targetPort: 80
+---
 # Ollama in Run:ai project "sam", served by Knative. Address is the Knative
 # URL (Kourier routes on the Host header). The openai provider shape is the
 # documented way to reach Ollama's OpenAI-compatible API; no TLS policy, so
