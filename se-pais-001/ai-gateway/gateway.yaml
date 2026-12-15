@@ -15,6 +15,11 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
 spec:
   gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: ai-gateway
   listeners:
   - name: http
     protocol: HTTP
@@ -22,6 +27,42 @@ spec:
     allowedRoutes:
       namespaces:
         from: Same
+---
+# The proxy's admin UI (/ui: config view and playground) listens on
+# localhost:15000 by default, so only port-forward reaches it. Binding it to
+# all addresses lets Service ai-gateway-ui expose it. The admin port has NO
+# login: anyone on the lab network sees the routes and the cluster's service
+# inventory (/config_dump). API keys are not in the dump (checked
+# 2026-12-15). Lab only.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: ai-gateway
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  rawConfig:
+    config:
+      adminAddr: 0.0.0.0:15000
+---
+# .50 had no route on the lab's BGP peer before we took it (see below).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-gateway-ui
+  namespace: agentgateway-system
+spec:
+  type: LoadBalancer
+  loadBalancerIP: 172.19.0.50
+  selector:
+    app.kubernetes.io/instance: ai-gateway
+    app.kubernetes.io/name: ai-gateway
+    gateway.networking.k8s.io/gateway-name: ai-gateway
+  ports:
+  - name: admin-ui
+    port: 80
+    targetPort: 15000
 ---
 # Address for clients outside the cluster. The controller's own Service
 # (ai-gateway) got 172.19.0.43 from Avi, which answers only about half of new
