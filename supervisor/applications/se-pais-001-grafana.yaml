@@ -154,7 +154,7 @@ spec:
                       "type": "prometheus",
                       "uid": "prom-monitoring"
                      },
-                     "expr": "sum by (gen_ai_request_model) (increase(agentgateway_gen_ai_client_token_usage_sum{gen_ai_token_type=~\"input|output\"}[1h]))",
+                     "expr": "round(sum by (gen_ai_request_model) (increase(agentgateway_gen_ai_client_token_usage_sum{gen_ai_token_type=~\"input|output\"}[1h])))",
                      "legendFormat": "{{gen_ai_request_model}}"
                     }
                    ],
@@ -238,7 +238,7 @@ spec:
                     },
                     "colorMode": "value",
                     "graphMode": "none",
-                    "textMode": "value_and_name"
+                    "textMode": "value"
                    },
                    "description": "From the gateway's built-in price list; local models cost nothing per token."
                   },
@@ -263,7 +263,7 @@ spec:
                       "type": "prometheus",
                       "uid": "prom-monitoring"
                      },
-                     "expr": "sum(increase(agentgateway_requests_total{reason=\"Guardrail\"}[1h])) or vector(0)",
+                     "expr": "round(sum(increase(agentgateway_requests_total{reason=\"Guardrail\"}[1h]))) or vector(0)",
                      "legendFormat": "blocked"
                     }
                    ],
@@ -297,7 +297,7 @@ spec:
                     },
                     "colorMode": "value",
                     "graphMode": "none",
-                    "textMode": "value_and_name"
+                    "textMode": "value"
                    }
                   },
                   {
@@ -321,7 +321,7 @@ spec:
                       "type": "prometheus",
                       "uid": "prom-monitoring"
                      },
-                     "expr": "sum(increase(agentgateway_requests_total{status=\"429\"}[1h])) or vector(0)",
+                     "expr": "round(sum(increase(agentgateway_requests_total{status=\"429\"}[1h]))) or vector(0)",
                      "legendFormat": "rate limited"
                     }
                    ],
@@ -355,13 +355,13 @@ spec:
                     },
                     "colorMode": "value",
                     "graphMode": "none",
-                    "textMode": "value_and_name"
+                    "textMode": "value"
                    }
                   },
                   {
                    "id": 6,
                    "type": "stat",
-                   "title": "No or wrong API key (401), 1 h",
+                   "title": "Wrong or no key (401), 1 h",
                    "datasource": {
                     "type": "prometheus",
                     "uid": "prom-monitoring"
@@ -379,7 +379,7 @@ spec:
                       "type": "prometheus",
                       "uid": "prom-monitoring"
                      },
-                     "expr": "sum(increase(agentgateway_requests_total{status=\"401\"}[1h])) or vector(0)",
+                     "expr": "round(sum(increase(agentgateway_requests_total{status=\"401\"}[1h]))) or vector(0)",
                      "legendFormat": "unauthorized"
                     }
                    ],
@@ -413,7 +413,7 @@ spec:
                     },
                     "colorMode": "value",
                     "graphMode": "none",
-                    "textMode": "value_and_name"
+                    "textMode": "value"
                    }
                   },
                   {
@@ -725,7 +725,7 @@ spec:
                     },
                     "colorMode": "value",
                     "graphMode": "none",
-                    "textMode": "value_and_name"
+                    "textMode": "value"
                    }
                   },
                   {
