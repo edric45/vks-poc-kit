@@ -131,6 +131,54 @@ spec:
       kind: AgentgatewayBackend
       name: ollama-qwen
 ---
+# Claude next to the local model, same API key and policies. No
+# anthropic-shim here: the shim exists only because PAIS checks /v1/models
+# with a bearer token (supervisor/pais/anthropic-shim.yaml). agentgateway's
+# anthropic provider takes OpenAI-format chat from the client and calls
+# Anthropic's native Messages API itself.
+# Pods on se-pais-001 reach api.anthropic.com (401 without a key, 2026-12-16),
+# unlike registry.ollama.ai and hf.co (TLS reset).
+# Not private: prompts go to Anthropic. Lab data only.
+# The Anthropic key is in Secret anthropic-key (key Authorization), created
+# by hand from the PAIS route's Secret; see the Application file.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: claude
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  ai:
+    provider:
+      anthropic:
+        model: claude-haiku-5-5
+  policies:
+    auth:
+      secretRef:
+        name: anthropic-key
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: claude
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  parentRefs:
+  - name: ai-gateway
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /claude
+    backendRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: claude
+---
 # Every request needs "Authorization: Bearer <key>"; the proxy strips the key
 # before the model server. Keys live in Secret ai-gateway-keys, created by
 # hand (not in git, the repo is public); see the Application file.

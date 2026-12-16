@@ -13,6 +13,11 @@
 #   K label namespace agentgateway-system pod-security.kubernetes.io/enforce=baseline
 #   KEY="sk-$(openssl rand -hex 16)"; echo "$KEY" | pbcopy
 #   K -n agentgateway-system create secret generic ai-gateway-keys --from-literal=demo="$KEY"; unset KEY
+# Anthropic key for the /claude route, copied from the PAIS route's Secret on
+# the Supervisor without printing it (Supervisor -> cluster, through a pipe):
+#   kubectl --context 172.17.10.2 -n se-pais-tp7mm get secret anthropic-api-token-2 \
+#     -o jsonpath='{.data.api_token}' | base64 -d | \
+#     K -n agentgateway-system create secret generic anthropic-key --from-file=Authorization=/dev/stdin
 # Push se-pais-001/ai-gateway, then:
 #   kubectl --context 172.17.10.2 apply -f supervisor/applications/se-pais-001-ai-gateway.yaml
 #   K -n agentgateway-system get gateway,pods,svc
