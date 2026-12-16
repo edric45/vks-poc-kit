@@ -272,7 +272,7 @@ spec:
 # Secret ai-gateway-keys (see the Application file). The Authorization header
 # can't be used: the API key check removes it first, so all keys shared one
 # bucket (tested 2026-12-16). agent-claude, agent-qwen
-# and demo each get 1000 tokens a minute. Counted per proxy pod (one here).
+# and demo each get their own budget. Counted per proxy pod (one here).
 # Longest window is Hours; a per-day budget needs the global rate limiter
 # (an external rate-limit service).
 apiVersion: agentgateway.dev/v1alpha1
@@ -291,6 +291,17 @@ spec:
   traffic:
     rateLimit:
       local:
-      - tokens: 1000
+      # About 2000 tokens per 5 minutes (there is no 5-minute unit): a bucket
+      # of 400 + 1600 burst = 2000 tokens that refills at 400 a minute.
+      - tokens: 400
+        burst: 1600
         unit: Minutes
         key: apiKey.name
+    # The 429 carries Retry-After; kagent's model client (OpenAI SDK) obeys it
+    # and waits 30-60 s per retry, so the chat looks hung. Without the header
+    # it retries twice within ~2 s and then shows the error.
+    headerModifiers:
+      response:
+        remove:
+        - retry-after
+        - retry-after-ms
