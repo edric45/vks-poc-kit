@@ -305,3 +305,23 @@ spec:
         remove:
         - retry-after
         - retry-after-ms
+---
+# Token, cost, status and guardrail metrics (port 15020) into the cluster's
+# kube-prometheus-stack (namespace monitoring), which picks up PodMonitors
+# labelled release=kube-prometheus-stack in any namespace. Grafana dashboard
+# "AI gateway and GPUs" reads them (supervisor/applications/se-pais-001-grafana.yaml).
+# No per-key label in these metrics: per agent would need access logs.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ai-gateway
+  namespace: agentgateway-system
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: ai-gateway
+  podMetricsEndpoints:
+  - port: metrics
+    interval: 15s

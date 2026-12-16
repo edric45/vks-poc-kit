@@ -1,0 +1,885 @@
+# Grafana on se-pais-001, from the upstream Helm chart. Grafana is not in the
+# VKS catalog (neither an add-on nor a package), so ArgoCD renders the chart
+# itself. Data sources: the cluster's kube-prometheus-stack and Run:ai's
+# Prometheus (see datasources below).
+#
+# The chart moved: grafana.github.io/helm-charts marks "grafana" deprecated
+# (last 10.5.15, January 2026); it is maintained at grafana-community.
+#
+# By hand first, so the admin password never lands in git. The chart can
+# generate one, but it keeps it stable only through Helm's `lookup`, which
+# ArgoCD does not run: every sync would set a new password.
+#
+#   K() { kubectl --context se-pais-001:se-pais-001 "$@"; }
+#   K create namespace grafana
+#   read -rs "GP?grafana admin password: "; echo
+#   K -n grafana create secret generic grafana-admin \
+#     --from-literal=admin-user=admin --from-literal=admin-password="$GP"; unset GP
+#
+# Then:
+#   kubectl --context 172.17.10.2 apply -f supervisor/applications/se-pais-001-grafana.yaml
+#   K -n grafana get svc grafana   # EXTERNAL-IP = the URL
+#
+# Open http://<EXTERNAL-IP> and log in as admin. Dashboards: Dashboards > New >
+# Import, e.g. ID 1860 (Node Exporter Full; node-exporter runs in the cluster).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: se-pais-001-grafana
+  namespace: se-pais-tp7mm
+  # Deleting the Application removes Grafana and its volume.
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://grafana-community.github.io/helm-charts
+    chart: grafana
+    targetRevision: 13.2.7          # app 13.2.3; 14.x is days old
+    helm:
+      valuesObject:
+        admin:
+          existingSecret: grafana-admin
+
+        # VKS enforces Pod Security "restricted". The chart's containers
+        # already comply (non-root, no capabilities, seccomp RuntimeDefault,
+        # read-only root), except these two, which run as root:
+        initChownData:
+          enabled: false            # fsGroup 472 already gives Grafana the volume
+        testFramework:
+          enabled: false            # Helm test pod; ArgoCD has no use for it
+
+        persistence:
+          enabled: true
+          size: 5Gi
+          # Not the cluster default (…-retain): a deleted Grafana should not
+          # leave a volume behind in the namespace quota.
+          storageClassName: vsan-default-storage-policy
+
+        # A VIP from the namespace's pool, like Phoenix. Plain HTTP: lab only.
+        service:
+          type: LoadBalancer
+
+        # Two Prometheus instances, fixed uids so dashboards can name them:
+        #  - kube-prometheus-stack (namespace monitoring): cluster metrics and
+        #    the AI gateway (PodMonitor in se-pais-001/ai-gateway/gateway.yaml).
+        #  - Run:ai's own Prometheus (namespace runai): GPU and workload metrics
+        #    (DCGM exporter, runai_* series).
+        # The Tanzu package Prometheus this pointed at before
+        # (prometheus-server.tanzu-system-monitoring) is gone (2026-12-16).
+        datasources:
+          datasources.yaml:
+            apiVersion: 1
+            deleteDatasources:
+            - name: Prometheus
+              orgId: 1
+            datasources:
+            - name: Prometheus (cluster)
+              uid: prom-monitoring
+              type: prometheus
+              access: proxy
+              url: http://prometheus-operated.monitoring.svc.cluster.local:9090
+              isDefault: true
+            - name: Prometheus (Run:ai GPUs)
+              uid: prom-runai
+              type: prometheus
+              access: proxy
+              url: http://prometheus-operated.runai.svc.cluster.local:9090
+
+        # Dashboards from git, read-only copies in Grafana (edit here, not in
+        # the UI: a UI change is lost on the next pod restart).
+        dashboardProviders:
+          dashboardproviders.yaml:
+            apiVersion: 1
+            providers:
+            - name: default
+              orgId: 1
+              folder: ""
+              type: file
+              disableDeletion: true
+              allowUiUpdates: false
+              options:
+                path: /var/lib/grafana/dashboards/default
+        dashboards:
+          default:
+            # AI gateway tokens, cost, refusals (401/403/429), guardrail
+            # decisions, latency; Run:ai GPU allocation, utilization, memory.
+            ai-gateway-gpus:
+              json: |
+                {
+                 "title": "AI gateway and GPUs",
+                 "uid": "ai-gateway-gpus",
+                 "schemaVersion": 39,
+                 "time": {
+                  "from": "now-1h",
+                  "to": "now"
+                 },
+                 "refresh": "30s",
+                 "tags": [
+                  "agentgateway",
+                  "runai"
+                 ],
+                 "panels": [
+                  {
+                   "id": 1,
+                   "type": "row",
+                   "title": "AI gateway (agentgateway): who used which model, what was refused",
+                   "collapsed": false,
+                   "gridPos": {
+                    "x": 0,
+                    "y": 0,
+                    "w": 24,
+                    "h": 1
+                   },
+                   "panels": []
+                  },
+                  {
+                   "id": 2,
+                   "type": "stat",
+                   "title": "Tokens, last hour",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 0,
+                    "y": 1,
+                    "w": 6,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum by (gen_ai_request_model) (increase(agentgateway_gen_ai_client_token_usage_sum{gen_ai_token_type=~\"input|output\"}[1h]))",
+                     "legendFormat": "{{gen_ai_request_model}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 3,
+                   "type": "stat",
+                   "title": "Claude cost, last 24 h",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 6,
+                    "y": 1,
+                    "w": 4,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum(increase(agentgateway_gen_ai_client_cost_usd_total[24h]))",
+                     "legendFormat": "USD"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "currencyUSD",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   },
+                   "description": "From the gateway's built-in price list; local models cost nothing per token."
+                  },
+                  {
+                   "id": 4,
+                   "type": "stat",
+                   "title": "Blocked by guardrails, 1 h",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 10,
+                    "y": 1,
+                    "w": 5,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum(increase(agentgateway_requests_total{reason=\"Guardrail\"}[1h])) or vector(0)",
+                     "legendFormat": "blocked"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       },
+                       {
+                        "color": "red",
+                        "value": 1
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 5,
+                   "type": "stat",
+                   "title": "Over token budget (429), 1 h",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 15,
+                    "y": 1,
+                    "w": 5,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum(increase(agentgateway_requests_total{status=\"429\"}[1h])) or vector(0)",
+                     "legendFormat": "rate limited"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       },
+                       {
+                        "color": "red",
+                        "value": 1
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 6,
+                   "type": "stat",
+                   "title": "No or wrong API key (401), 1 h",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 20,
+                    "y": 1,
+                    "w": 4,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum(increase(agentgateway_requests_total{status=\"401\"}[1h])) or vector(0)",
+                     "legendFormat": "unauthorized"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       },
+                       {
+                        "color": "red",
+                        "value": 1
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 7,
+                   "type": "timeseries",
+                   "title": "Tokens per minute, by model",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 0,
+                    "y": 5,
+                    "w": 12,
+                    "h": 8
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum by (gen_ai_request_model, gen_ai_token_type) (rate(agentgateway_gen_ai_client_token_usage_sum{gen_ai_token_type=~\"input|output\"}[2m])) * 60",
+                     "legendFormat": "{{gen_ai_request_model}} {{gen_ai_token_type}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   }
+                  },
+                  {
+                   "id": 8,
+                   "type": "timeseries",
+                   "title": "Requests per minute, by result",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 12,
+                    "y": 5,
+                    "w": 12,
+                    "h": 8
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum by (status, reason) (rate(agentgateway_requests_total[2m])) * 60",
+                     "legendFormat": "{{status}} {{reason}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   },
+                   "description": "200 Upstream = answered; 401 APIKeyAuth, 403 Guardrail, 429 RateLimit = refused by the gateway."
+                  },
+                  {
+                   "id": 9,
+                   "type": "timeseries",
+                   "title": "Guardrail decisions per minute",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 0,
+                    "y": 13,
+                    "w": 12,
+                    "h": 7
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "sum by (phase, action) (rate(agentgateway_guardrail_checks_total[2m])) * 60",
+                     "legendFormat": "{{phase}} {{action}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   },
+                   "description": "Allow, Mask (personal data replaced) or Reject (credentials, weapons topic)."
+                  },
+                  {
+                   "id": 10,
+                   "type": "timeseries",
+                   "title": "Model response time p95, by model",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-monitoring"
+                   },
+                   "gridPos": {
+                    "x": 12,
+                    "y": 13,
+                    "w": 12,
+                    "h": 7
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-monitoring"
+                     },
+                     "expr": "histogram_quantile(0.95, sum by (le, gen_ai_request_model) (rate(agentgateway_gen_ai_server_request_duration_bucket[5m])))",
+                     "legendFormat": "{{gen_ai_request_model}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "s",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   }
+                  },
+                  {
+                   "id": 11,
+                   "type": "row",
+                   "title": "GPUs (Run:ai): pool np03, simulated H100s in this lab",
+                   "collapsed": false,
+                   "gridPos": {
+                    "x": 0,
+                    "y": 20,
+                    "w": 24,
+                    "h": 1
+                   },
+                   "panels": []
+                  },
+                  {
+                   "id": 12,
+                   "type": "stat",
+                   "title": "GPUs allocated",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-runai"
+                   },
+                   "gridPos": {
+                    "x": 0,
+                    "y": 21,
+                    "w": 6,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "sum(runai_allocated_gpu_count_per_nodepool)",
+                     "legendFormat": "allocated"
+                    },
+                    {
+                     "refId": "B",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "sum(runai_gpu_count_per_nodepool)",
+                     "legendFormat": "total"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 13,
+                   "type": "stat",
+                   "title": "Pool allocation",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-runai"
+                   },
+                   "gridPos": {
+                    "x": 6,
+                    "y": 21,
+                    "w": 4,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "max(runai_gpu_allocation_percentage_per_nodepool)",
+                     "legendFormat": "allocated"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "percent",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 14,
+                   "type": "stat",
+                   "title": "GPUs per workload",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-runai"
+                   },
+                   "gridPos": {
+                    "x": 10,
+                    "y": 21,
+                    "w": 14,
+                    "h": 4
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "sum by (workload_name, project) (runai_allocated_gpu_count_per_workload)",
+                     "legendFormat": "{{workload_name}} ({{project}})"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "short",
+                     "thresholds": {
+                      "mode": "absolute",
+                      "steps": [
+                       {
+                        "color": "green",
+                        "value": null
+                       }
+                      ]
+                     },
+                     "color": {
+                      "mode": "thresholds"
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "reduceOptions": {
+                     "calcs": [
+                      "lastNotNull"
+                     ]
+                    },
+                    "colorMode": "value",
+                    "graphMode": "none",
+                    "textMode": "value_and_name"
+                   }
+                  },
+                  {
+                   "id": 15,
+                   "type": "timeseries",
+                   "title": "GPU utilization, per GPU",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-runai"
+                   },
+                   "gridPos": {
+                    "x": 0,
+                    "y": 25,
+                    "w": 12,
+                    "h": 8
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "runai_dcgm_gpu_utilization",
+                     "legendFormat": "{{node}} gpu {{gpu}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "percent",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   },
+                   "description": "Lab GPUs are simulated (fake GPU operator): utilization is generated, not measured."
+                  },
+                  {
+                   "id": 16,
+                   "type": "timeseries",
+                   "title": "GPU memory used, per node",
+                   "datasource": {
+                    "type": "prometheus",
+                    "uid": "prom-runai"
+                   },
+                   "gridPos": {
+                    "x": 12,
+                    "y": 25,
+                    "w": 12,
+                    "h": 8
+                   },
+                   "targets": [
+                    {
+                     "refId": "A",
+                     "datasource": {
+                      "type": "prometheus",
+                      "uid": "prom-runai"
+                     },
+                     "expr": "sum by (node) (runai_dcgm_gpu_used_mebibytes)",
+                     "legendFormat": "{{node}}"
+                    }
+                   ],
+                   "fieldConfig": {
+                    "defaults": {
+                     "unit": "mbytes",
+                     "custom": {
+                      "lineWidth": 2,
+                      "fillOpacity": 10
+                     }
+                    },
+                    "overrides": []
+                   },
+                   "options": {
+                    "legend": {
+                     "displayMode": "list",
+                     "placement": "bottom"
+                    },
+                    "tooltip": {
+                     "mode": "multi"
+                    }
+                   }
+                  }
+                 ],
+                 "editable": true
+                }
+  destination:
+    name: se-pais-001
+    namespace: grafana
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
