@@ -200,3 +200,65 @@ spec:
       mode: Strict
       secretRef:
         name: ai-gateway-keys
+---
+# Prompt guards on both models, inside the proxy: request guards run after the
+# API key check and before the prompt leaves the gateway, so a refused prompt
+# never reaches the model (or Anthropic); response guards check the answer
+# before the caller gets it. Guards run in order; the first Reject ends the
+# request with the message below.
+#   1. Reject prompts that carry credentials (password=..., api key: ...),
+#      and prompts about weapons or explosives (word list).
+#   2. Mask personal data (card numbers, e-mail, phone): the model sees a
+#      placeholder instead of the value.
+#   3. Mask card numbers in answers too, in case a model repeats one.
+# Regex only: nothing leaves the cluster for the check. A smarter guard (a
+# local guard model on Run:ai) would plug in as a webhook guard.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: prompt-guard
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+  - group: agentgateway.dev
+    kind: AgentgatewayBackend
+    name: ollama-qwen
+  - group: agentgateway.dev
+    kind: AgentgatewayBackend
+    name: claude
+  backend:
+    ai:
+      promptGuard:
+        request:
+        - regex:
+            action: Reject
+            matches:
+            - '(?i)\b(password|passwd|api[_ -]?key|secret)\b\s*[:=]'
+          response:
+            statusCode: 403
+            message: "Blocked by the AI gateway: the prompt contains a credential. Remove it and try again."
+        # Blocked topic: weapons. Whole words, any case, singular or plural.
+        # No "bullet" (would block "bullet points"). A word list is blunt (it
+        # still stops "the history of the rifle" or "a shotgun approach"); a
+        # guard model as a webhook would judge intent instead.
+        - regex:
+            action: Reject
+            matches:
+            - '(?i)\b(firearms?|guns?|handguns?|rifles?|shotguns?|pistols?|revolvers?|ammunition|ammo|explosives?|bombs?|grenades?|detonators?|silencers?)\b'
+          response:
+            statusCode: 403
+            message: "Blocked by the AI gateway: weapons and explosives are not an allowed topic."
+        - regex:
+            action: Mask
+            builtins:
+            - CreditCard
+            - Email
+            - PhoneNumber
+        response:
+        - regex:
+            action: Mask
+            builtins:
+            - CreditCard

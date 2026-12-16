@@ -1,0 +1,89 @@
+# Two general-purpose kagent agents with no tools, each on one model behind
+# the AI gateway (se-pais-001/ai-gateway/gateway.yaml):
+#   agent-qwen   -> /ollama -> Run:ai inference workload ollama-test1 (local)
+#   agent-claude -> /claude -> Anthropic (prompts leave the site; lab data only)
+# The gateway checks each agent's own API key and applies the prompt guards
+# (regex) before anything reaches a model. No AgentMinder: these agents have
+# no tools, so there is nothing for it to govern.
+#
+# The gateway's in-cluster Service (ai-gateway, port 80) is used, not the VIP:
+# agent traffic stays inside the cluster. kagent's OpenAI client appends
+# /chat/completions to baseUrl; the gateway backends set the real upstream
+# path themselves, so the /ollama and /claude prefixes are enough.
+#
+# By hand first: one gateway key per agent, so metrics and later policies can
+# tell the agents apart. The key goes into the gateway's key Secret and into
+# the agent's Secret, never printed:
+#   K() { kubectl --context se-pais-001:se-pais-001 "$@"; }
+#   for a in agent-qwen agent-claude; do
+#     KEY="sk-$(openssl rand -hex 16)"
+#     K -n agentgateway-system patch secret ai-gateway-keys --type merge \
+#       -p "{\"stringData\":{\"$a\":\"$KEY\"}}"
+#     K -n kagent create secret generic $a-gateway --from-literal=OPENAI_API_KEY="$KEY"
+#   done; unset KEY
+# Then:
+#   K apply -f se-pais-001/kagent/general-agents.yaml
+#   K -n kagent get modelconfigs.kagent.dev,agents.kagent.dev
+apiVersion: kagent.dev/v1alpha2
+kind: ModelConfig
+metadata:
+  name: agent-qwen
+  namespace: kagent
+spec:
+  provider: OpenAI
+  # The gateway backend pins the model; the name here is what the agent asks for.
+  model: qwen2.5:0.5b
+  apiKeySecret: agent-qwen-gateway
+  apiKeySecretKey: OPENAI_API_KEY
+  openAI:
+    apiFormat: chatCompletions
+    baseUrl: http://ai-gateway.agentgateway-system.svc.cluster.local/ollama
+---
+apiVersion: kagent.dev/v1alpha2
+kind: ModelConfig
+metadata:
+  name: agent-claude
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: claude-haiku-5-5
+  apiKeySecret: agent-claude-gateway
+  apiKeySecretKey: OPENAI_API_KEY
+  openAI:
+    apiFormat: chatCompletions
+    baseUrl: http://ai-gateway.agentgateway-system.svc.cluster.local/claude
+---
+apiVersion: kagent.dev/v1alpha2
+kind: Agent
+metadata:
+  name: agent-qwen
+  namespace: kagent
+spec:
+  type: Declarative
+  description: General assistant on a local open model (qwen2.5 0.5B on Run:ai), through the AI gateway.
+  declarative:
+    # Python runtime, like finance-analyst: the one proven with this cluster's
+    # OpenAI-compatible model configs.
+    runtime: python
+    modelConfig: agent-qwen
+    stream: true
+    # Short on purpose: a 0.5B model follows a short prompt better.
+    systemMessage: |
+      You are a helpful general assistant. Answer briefly and clearly.
+      If you do not know something, say so.
+---
+apiVersion: kagent.dev/v1alpha2
+kind: Agent
+metadata:
+  name: agent-claude
+  namespace: kagent
+spec:
+  type: Declarative
+  description: General assistant on Claude (Anthropic), through the AI gateway.
+  declarative:
+    runtime: python
+    modelConfig: agent-claude
+    stream: true
+    systemMessage: |
+      You are a helpful general assistant. Answer briefly and clearly.
+      If you do not know something, say so.
