@@ -262,3 +262,32 @@ spec:
             action: Mask
             builtins:
             - CreditCard
+---
+# Token budget on the Claude route only (Claude costs money per token; the
+# local model only uses our GPU). Small on purpose, to show the 429 in a demo.
+# Input and output tokens both count. A call's tokens are only known when it
+# finishes, so the call that crosses the limit still completes; the NEXT call
+# gets 429 until the minute refills.
+# One bucket per API key (the Authorization header), so agent-claude, agent-qwen
+# and demo each get 1000 tokens a minute. Counted per proxy pod (one here).
+# Longest window is Hours; a per-day budget needs the global rate limiter
+# (an external rate-limit service).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: claude-token-limit
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: claude
+  traffic:
+    rateLimit:
+      local:
+      - tokens: 1000
+        unit: Minutes
+        key: 'request.headers["authorization"]'
