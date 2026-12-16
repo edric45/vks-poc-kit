@@ -268,7 +268,10 @@ spec:
 # Input and output tokens both count. A call's tokens are only known when it
 # finishes, so the call that crosses the limit still completes; the NEXT call
 # gets 429 until the minute refills.
-# One bucket per API key (the Authorization header), so agent-claude, agent-qwen
+# One bucket per API key: apiKey.name is the "name" in each key's metadata in
+# Secret ai-gateway-keys (see the Application file). The Authorization header
+# can't be used: the API key check removes it first, so all keys shared one
+# bucket (tested 2026-12-16). agent-claude, agent-qwen
 # and demo each get 1000 tokens a minute. Counted per proxy pod (one here).
 # Longest window is Hours; a per-day budget needs the global rate limiter
 # (an external rate-limit service).
@@ -290,4 +293,4 @@ spec:
       local:
       - tokens: 1000
         unit: Minutes
-        key: 'request.headers["authorization"]'
+        key: apiKey.name

@@ -18,7 +18,7 @@
 #   for a in agent-qwen agent-claude; do
 #     KEY="sk-$(openssl rand -hex 16)"
 #     K -n agentgateway-system patch secret ai-gateway-keys --type merge \
-#       -p "{\"stringData\":{\"$a\":\"$KEY\"}}"
+#       -p "{\"stringData\":{\"$a\":\"{\\\"key\\\":\\\"$KEY\\\",\\\"metadata\\\":{\\\"name\\\":\\\"$a\\\"}}\"}}"
 #     K -n kagent create secret generic $a-gateway --from-literal=OPENAI_API_KEY="$KEY"
 #   done; unset KEY
 # Then:

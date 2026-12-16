@@ -12,7 +12,11 @@
 #   K create namespace agentgateway-system
 #   K label namespace agentgateway-system pod-security.kubernetes.io/enforce=baseline
 #   KEY="sk-$(openssl rand -hex 16)"; echo "$KEY" | pbcopy
-#   K -n agentgateway-system create secret generic ai-gateway-keys --from-literal=demo="$KEY"; unset KEY
+#   K -n agentgateway-system create secret generic ai-gateway-keys \
+#     --from-literal=demo="{\"key\":\"$KEY\",\"metadata\":{\"name\":\"demo\"}}"; unset KEY
+# Each entry is JSON with metadata.name: policies read it as apiKey.name (the
+# Claude token limit counts per name). A plain-string entry still logs in, but
+# shares one token bucket with every other unnamed key.
 # Anthropic key for the /claude route, copied from the PAIS route's Secret on
 # the Supervisor without printing it (Supervisor -> cluster, through a pipe):
 #   kubectl --context 172.17.10.2 -n se-pais-tp7mm get secret anthropic-api-token-2 \
